@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "napari-pygfx"
+version = "0.1.0.dev0"
+description = "Experimental pygfx/WebGPU rendering backend for napari"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "BSD-3-Clause" }
+dependencies = [
+    "napari>=0.7",
+    "pygfx>=0.18,<0.19",   # custom shaders hook into pygfx WGSL internals
+    "rendercanvas>=2",
+    "qtpy",
+    "scipy",
+]
+
+[project.optional-dependencies]
+testing = ["pytest", "pytest-qt", "imageio"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/napari_pygfx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::pydantic.warnings.PydanticDeprecatedSince20"]
