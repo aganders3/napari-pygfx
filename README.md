@@ -42,6 +42,14 @@ tested to 1e-6 px across all 8 axis orientations, in 2D and 3D, including
 left-handed ones. Gestures edit the model directly, with vispy's speed
 constants and arcball convention.
 
+napari's default 3D view is *mirrored* relative to pygfx's xyz frame (the
+camera basis has determinant −1). pygfx's volume raycaster assumes a mirrored
+camera means reversed depth and relies on front-face culling, which flips
+under a mirror; either would make rays run far→near. The napari volume shader
+disables both (`cull_mode=none`, `cam_sign=1`). MIP hides this bug because
+it's symmetric along the ray, so `test_volume_depth_order_matches_napari_picking`
+checks first-hit order against `layer.get_value`.
+
 **Colour parity.** pygfx blends in linear light, while vispy and every
 existing napari figure blend sRGB values directly. By default the backend
 feeds pygfx values that decode back to napari's numbers and cancels the
@@ -76,14 +84,14 @@ as max-channel absolute difference in 0–255 grey levels:
 | Scene | mean | p99 | px > 32 |
 |---|---|---|---|
 | images_2d (additive, two channels) | 0.40 | 6 | 0.00% |
-| mip_3d | 0.30 | 2 | 0.00% |
-| attenuated_mip_3d | 0.64 | 8 | 0.00% |
-| iso_3d | 0.27 | 6 | 0.02% |
+| mip_3d | 0.23 | 1 | 0.00% |
+| attenuated_mip_3d | 0.27 | 2 | 0.00% |
+| iso_3d | 0.10 | 1 | 0.02% |
 | labels_2d | 0.12 | 0 | 0.13% |
 | tracks_2d | 0.06 | 1 | 0.02% |
 | shapes_vectors_2d | 1.29 | 39 | 1.38% |
 | points_2d | 2.44 | 59 | 2.11% |
-| labels 3D (iso/translucent) | 5.12 | 75 | 7.09% |
+| labels 3D (iso/translucent) | 0.28 | 3 | 0.16% |
 
 See `docs/vispy_vs_pygfx.png` (columns: vispy | pygfx | difference).
 
@@ -99,25 +107,22 @@ crosshair.
 
 Gaps, roughly in priority order:
 
-1. **3D label shading** differs on some face orientations (see the table).
-   Normals or view-ray convention in `napari_label_gradient` versus vispy
-   needs a closer look.
-2. **Points:** spherical shading is missing. pygfx has no
+1. **Points:** spherical shading is missing. pygfx has no
    hbar/vbar/arrow/tailed_arrow/clobber/star markers, so they map to the
    nearest shape. Edge anti-aliasing differs slightly.
-3. **Overlays not yet ported** (they warn once and draw nothing): scene and
+2. **Overlays not yet ported** (they warn once and draw nothing): scene and
    canvas axes, colorbar, coordinate grid, labels brush stroke.
-4. **2D interpolation kernels:** pygfx has nearest/linear/cubic, so vispy's
+3. **2D interpolation kernels:** pygfx has nearest/linear/cubic, so vispy's
    other kernels (lanczos, gaussian, …) and `custom` kernels fall back.
-5. **Surface colours are mapped per vertex** on the CPU. vispy maps per
+4. **Surface colours are mapped per vertex** on the CPU. vispy maps per
    fragment, which differs slightly on steep colormaps across large
    triangles.
-6. **Colormap `low_color`/`high_color`/`nan_color`** aren't applied.
-7. **Fonts:** pygfx uses its own font stack rather than napari's Qt fonts.
-8. **Screen-space text** (points/shapes labels with `scaling=False`) is
+5. **Colormap `low_color`/`high_color`/`nan_color`** aren't applied.
+6. **Fonts:** pygfx uses its own font stack rather than napari's Qt fonts.
+7. **Screen-space text** (points/shapes labels with `scaling=False`) is
    untested here, because pygfx's screen-space text doesn't render on the
    OpenGL-emulated software adapter used in CI. World-scaled text is tested.
-9. **Multiscale 3D sub-volume tiles and async `_on_poll`** are untested.
+8. **Multiscale 3D sub-volume tiles and async `_on_poll`** are untested.
 
 Fallback for devices without float32 filtering (some browsers, software
 rasterisers): float images are normalised by the contrast-limits range and
@@ -142,7 +147,8 @@ uploaded as float16. This is the same normalisation vispy does on the CPU.
 ## Tests
 
 ```
-pytest tests        # 38 tests: camera math, event contract, every layer
+pytest tests        # 41 tests: camera math, event contract, every layer
                     # type and volume mode, exact label colours, selection,
-                    # partial label painting, mouse pan editing the model
+                    # partial label painting, mouse pan editing the model,
+                    # volume depth order vs napari's picking
 ```

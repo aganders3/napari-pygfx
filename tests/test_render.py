@@ -99,3 +99,32 @@ def test_mouse_pan_updates_model_camera(pygfx_viewer, qtbot):
     qtbot.mouseMove(native, QPoint(90, 50))
     qtbot.mouseRelease(native, Qt.MouseButton.LeftButton, pos=QPoint(90, 50))
     assert not np.allclose(before, v.camera.center)
+
+
+@pytest.mark.parametrize('angles', [(0, 0, 0), (15, -35, 60), (0, 180, 0)])
+def test_volume_depth_order_matches_napari_picking(pygfx_viewer, angles):
+    """The first label hit along napari's view ray must be the one drawn.
+
+    Guards against the ray marching far->near (MIP is symmetric, so only
+    first-hit modes like iso_categorical reveal it).
+    """
+    lab = np.zeros((20, 20, 20), np.uint8)
+    lab[2:8, 5:15, 5:15] = 1
+    lab[12:18, 5:15, 5:15] = 2
+    layer = pygfx_viewer.add_labels(lab, rendering='iso_categorical', blending='opaque')
+    v = pygfx_viewer
+    v.dims.ndisplay = 3
+    v.camera.angles = angles
+    v.camera.center = (10, 10, 10)
+    v.camera.zoom = 10
+    img = _shot(v)
+    h, w = img.shape[:2]
+    pick = layer.get_value(
+        (10, 10, 10), view_direction=v.camera.view_direction, dims_displayed=[0, 1, 2], world=True
+    )
+    expected = np.asarray(layer.colormap.map(np.array([pick])))[0, :3] * 255
+    got = img[h // 2, w // 2, :3].astype(float)
+    other = np.asarray(layer.colormap.map(np.array([3 - pick])))[0, :3] * 255
+    # shading scales brightness, so compare hue direction, not absolute values
+    cos = lambda a, b: a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)
+    assert cos(got, expected) > cos(got, other)

@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 import pygfx as gfx
+import wgpu
 from pygfx.renderers.wgpu import (
     Binding,
     GfxSampler,
@@ -403,6 +404,13 @@ def _napari_volume_code() -> str:
         if old not in code:
             raise RuntimeError(f'napari-pygfx: pygfx volume shader changed ({old!r})')
         code = code.replace(old, new, 1)
+    # pygfx flips near/far when det(cam_transform) < 0, assuming a reflected
+    # camera means reversed depth. napari mirrors an axis but keeps depth, so
+    # the ray must always run near -> far.
+    cam_sign_line = 'let cam_sign = sign(determinant(u_stdinfo.cam_transform));'
+    if cam_sign_line not in code:
+        raise RuntimeError('napari-pygfx: pygfx volume shader changed (cam_sign)')
+    code = code.replace(cam_sign_line, 'let cam_sign = 1.0;')
     code = code.replace(_MODES_MARKER, VOLUME_HELPERS_WGSL + '\n' + _MODES_MARKER, 1)
     return code.replace(_FALLBACK_MARKER, VOLUME_MODES_WGSL + '\n' + _FALLBACK_MARKER, 1)
 
@@ -615,6 +623,14 @@ class NapariVolumeShader(VolumeRayShader):
         self.define_bindings(0, extra)
         groups[0].update(extra)
         return groups
+
+    def get_pipeline_info(self, wobject: Any, shared: Any) -> dict:
+        info = super().get_pipeline_info(wobject, shared)
+        # napari's default 3D view is mirrored relative to pygfx's xyz frame,
+        # which flips triangle winding. Don't rely on face culling to pick the
+        # ray's exit face: front-face fragments take < 1 step and discard.
+        info['cull_mode'] = wgpu.CullMode.none
+        return info
 
     def get_code(self) -> str:
         return _napari_volume_code()
