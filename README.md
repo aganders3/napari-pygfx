@@ -11,6 +11,16 @@ viewer = napari.Viewer()
 napari_pygfx.uninstall()        # back to vispy for new viewers
 ```
 
+Try it without cloning anything (needs [uv](https://docs.astral.sh/uv/)):
+
+```
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/main/run_everything.py
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/main/run_everything.py --vispy   # compare
+```
+
+This runs napari's `examples/everything.py` (all layer types, 4D, multiscale)
+against napari's main branch.
+
 Nothing in napari is modified. `install()` swaps two references in
 `napari._qt.qt_viewer`; see "Seams" below.
 

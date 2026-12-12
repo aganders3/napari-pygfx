@@ -25,6 +25,8 @@ def install() -> None:
     global _installed
     if _installed:
         return
+    _relax_device_features()  # before anything can create the pygfx device
+
     import napari._qt.qt_viewer as qt_viewer_mod
 
     from napari_pygfx.canvas import PygfxCanvas
@@ -40,6 +42,26 @@ def install() -> None:
     qt_viewer_mod.QtViewer.__init__ = __init__
     qt_viewer_mod.QtViewer._napari_pygfx_original_init = original_init
     _installed = True
+
+
+def _relax_device_features() -> None:
+    """Don't let pygfx *require* float32 texture filtering.
+
+    pygfx requests it at device creation, so devices without it (software
+    rasterisers, VMs, remote desktops, some browsers) fail to start at all.
+    The backend has a float16 fallback for that case (see
+    ``layers.scalar_field.TextureNormalization``), so ask only for what the
+    adapter offers. Must run before pygfx creates its device.
+    """
+    try:
+        import pygfx as gfx
+        import wgpu
+
+        adapter = wgpu.gpu.request_adapter_sync(power_preference='high-performance')
+        if 'float32-filterable' not in adapter.features:
+            gfx.renderers.wgpu.enable_wgpu_features('!float32-filterable')
+    except Exception:  # noqa: BLE001 - never block install on a probe
+        pass
 
 
 def uninstall() -> None:
