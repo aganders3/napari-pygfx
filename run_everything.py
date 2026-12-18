@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #     "napari[pyqt6] @ git+https://github.com/aganders3/napari@rendering-backend-setting",
-#     "napari-pygfx @ git+https://github.com/aganders3/napari-pygfx@use-napari-seams",
+#     "napari-pygfx @ git+https://github.com/aganders3/napari-pygfx@overlays-compat",
 #     "scikit-image",
 # ]
 #

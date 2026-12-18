@@ -30,9 +30,9 @@ napari_pygfx.uninstall()        # back to vispy for new viewers
 Try it without cloning anything (needs [uv](https://docs.astral.sh/uv/)):
 
 ```
-uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py                 # pygfx
-uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py --vispy         # vispy
-uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py --side-by-side  # both
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/overlays-compat/run_everything.py                 # pygfx
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/overlays-compat/run_everything.py --vispy         # vispy
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/overlays-compat/run_everything.py --side-by-side  # both
 ```
 
 This runs napari's `examples/everything.py` (all layer types, 4D, multiscale)
