@@ -5,6 +5,13 @@
 #     "napari-pygfx @ git+https://github.com/aganders3/napari-pygfx@use-napari-seams",
 #     "scikit-image",
 # ]
+#
+# [tool.uv]
+# # the fork has no recent tags, so napari reports an old version; ignore
+# # napari-pygfx's napari>=0.7 and take the branch as is
+# override-dependencies = [
+#     "napari[pyqt6] @ git+https://github.com/aganders3/napari@rendering-backend-setting",
+# ]
 # ///
 """Run napari's "everything" example on the experimental pygfx backend.
 
