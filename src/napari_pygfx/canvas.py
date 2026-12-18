@@ -372,6 +372,9 @@ class PygfxCanvas:
         sc.local.matrix = m
         sc.depth_range = (1, 2000)
         self.renderer.render(self._screen_scene, sc, flush=False)
+        # overlays with their own scene/camera (canvas axes), drawn on top
+        for ov in self._viewport_overlays():
+            ov.draw_viewport(self.renderer)
         self.renderer.flush()
 
     def _update_headlights(self) -> None:
@@ -867,6 +870,11 @@ class PygfxCanvas:
             out.extend(reversed(reverse))
             out.extend(direct)
         return out
+
+    def _viewport_overlays(self) -> list[PygfxCanvasOverlay]:
+        visuals = [ov for ovs in self._viewer_overlay_to_visual.values() for ov in ovs]
+        visuals += [ov for d in self._layer_overlay_to_visual.values() for ov in d.values()]
+        return [ov for ov in visuals if getattr(ov, 'has_viewport', False)]
 
     def _update_overlay_canvas_positions(self, event: Any = None) -> None:
         tiling = self.viewer.canvas.overlay_tiling

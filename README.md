@@ -132,17 +132,19 @@ Working: canvas, events, keybindings, model-driven 2D/3D camera
 (pan/zoom/arcball/fov), grid mode, screenshots; Image (2D, tiled, 3D, RGB),
 Labels (2D/3D, painting via partial updates), Points, Shapes, Vectors,
 Surface (shading, wireframe, normals, textures), Tracks (tails, graph, ids);
-overlays: text, layer name, current slice, dims displayed, scale bar, brush
-circle, zoom box, selection/transform boxes, bounding box, labels polygon,
-crosshair.
+overlays: all of napari's (text, layer name, current slice, dims displayed,
+scale bar, colorbar, scene and canvas axes, coordinate grid, crosshair, brush
+circle, zoom box, selection/transform boxes, bounding box, labels polygon and
+brush stroke, with the labels tools' mouse input).
 
 Gaps, roughly in priority order:
 
 1. **Points:** spherical shading is missing. pygfx has no
    hbar/vbar/arrow/tailed_arrow/clobber/star markers, so they map to the
    nearest shape. Edge anti-aliasing differs slightly.
-2. **Overlays not yet ported** (they warn once and draw nothing): scene and
-   canvas axes, colorbar, coordinate grid, labels brush stroke.
+2. **Coordinate grid lines** use one spacing per plane, set by the zoom.
+   vispy's shader works it out per pixel, so oblique 3D planes there show
+   finer (often aliased) lines.
 3. **2D interpolation kernels:** pygfx has nearest/linear/cubic, so vispy's
    other kernels (lanczos, gaussian, …) and `custom` kernels fall back.
 4. **Surface colours are mapped per vertex** on the CPU. vispy maps per
@@ -153,6 +155,7 @@ Gaps, roughly in priority order:
 7. **Screen-space text** (points/shapes labels with `scaling=False`) is
    untested here, because pygfx's screen-space text doesn't render on the
    OpenGL-emulated software adapter used in CI. World-scaled text is tested.
+   The axes and coordinate grid labels are screen-space text too.
 8. **Multiscale 3D sub-volume tiles and async `_on_poll`** are untested.
 
 Fallback for devices without float32 filtering (some browsers, software

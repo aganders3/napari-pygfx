@@ -2,18 +2,16 @@
 
 Canvas overlays live in a pixel-space scene (y down, 1 unit = 1 logical px);
 scene overlays live in world space (viewer overlays) or under the layer's
-``child_node`` (layer overlays, in data coordinates).
+``child_node`` (layer overlays, in data coordinates). The canvas axes draw
+their own small 3D scene into a viewport at their tiled position.
 
-Ported: text family (text, layer name, current slice, dims displayed),
-scale bar, brush circle, zoom box, selection/transform boxes, bounding box,
-labels polygon, crosshair. Not yet ported (render nothing, warn once):
-scene axes, canvas axes, colorbar, coordinate grid, labels brush stroke.
+Every napari overlay has a pygfx implementation; ``NullOverlay`` only
+catches overlay types added to napari later.
 """
 
 from __future__ import annotations
 
 import bisect
-import logging
 from decimal import Decimal
 from math import floor, log
 from typing import Any
@@ -25,203 +23,35 @@ import pygfx as gfx
 from napari.components import overlays as O
 from napari.components._viewer_constants import CanvasPosition
 from napari.layers.base._base_constants import InteractionBoxHandle
+from napari.layers.intensity_mixin import IntensityVisualizationMixin
 from napari.layers.utils.interaction_box import generate_interaction_box_vertices
 from napari.utils._units import PREFERRED_VALUES
-from napari.utils.color import _contrasting_color, _readable_color
-from napari.utils.colormaps.standardize_color import transform_color
+from napari.utils.color import _readable_color
+from napari.utils.colormaps.colormap_utils import _representative_color
 from napari.utils.notifications import show_warning
-from napari_pygfx.utils import (
-    OVERLAY_RENDER_QUEUE,
-    blending_config,
-    gfx_color,
-    iter_world_objects,
+from napari_pygfx.overlays._axes import AXES_COLORS, PygfxCanvasAxesOverlay, PygfxSceneAxesOverlay
+from napari_pygfx.overlays._base import (
+    NullOverlay,
+    PygfxBaseOverlay,
+    PygfxCanvasOverlay,
+    _line,
+    _overlay_material,
+    _rgba,
+    _set_line,
+    _TextBox,
 )
-
-logger = logging.getLogger(__name__)
-
-PT_TO_PX = 4 / 3  # napari font sizes are points; vispy renders at 96 dpi
-
-
-def _rgba(color: Any) -> np.ndarray:
-    return gfx_color(transform_color(color)[0])
-
-
-def _overlay_material(material: gfx.Material, depth_test: bool = False) -> gfx.Material:
-    config, _ = blending_config('translucent', False)
-    material.alpha_config = config
-    material.depth_test = depth_test
-    material.depth_write = False
-    material.render_queue = OVERLAY_RENDER_QUEUE
-    return material
-
-
-def _line(color: Any = 'white', width: float = 1.0, segments: bool = False) -> gfx.Line:
-    mat_cls = gfx.LineSegmentMaterial if segments else gfx.LineMaterial
-    mat = _overlay_material(mat_cls(thickness=width, color=tuple(_rgba(color)), aa=True))
-    geo = gfx.Geometry(positions=np.zeros((2, 3), np.float32))
-    return gfx.Line(geo, mat)
-
-
-def _set_line(line: gfx.Line, pos: np.ndarray) -> None:
-    pos = np.asarray(pos, np.float32)
-    if pos.shape[1] == 2:
-        pos = np.column_stack([pos, np.zeros(len(pos), np.float32)])
-    if len(pos) == 0:
-        pos = np.full((2, 3), np.nan, np.float32)
-    line.geometry = gfx.Geometry(positions=np.ascontiguousarray(pos))
-
-
-class _TextBox:
-    """Pixel-space text block with its measured size (for tiling)."""
-
-    def __init__(self) -> None:
-        self.text = gfx.Text(
-            text=' ', font_size=12, screen_space=False, anchor='top-left',
-            material=_overlay_material(gfx.TextMaterial(color='#fff', aa=True)),
-        )
-        self.text.local.scale_y = -1  # glyphs upright under the y-down camera
-        self.node = gfx.Group()
-        self.node.add(self.text)
-
-    def set(self, text: str | None = None, color: Any = None, font_size_pt: float | None = None) -> None:
-        if text is not None:
-            self.text.set_text(text if text else ' ')
-        if color is not None:
-            self.text.material.color = tuple(_rgba(color))
-        if font_size_pt is not None:
-            self.text.font_size = float(font_size_pt) * PT_TO_PX
-
-    def size(self) -> tuple[float, float]:
-        self.text._update_object()
-        aabb = np.asarray(self.text._aabb)
-        if aabb.size == 0 or not np.all(np.isfinite(aabb)):
-            return 0.0, 0.0
-        return float(aabb[1, 0] - aabb[0, 0]), float(aabb[1, 1] - aabb[0, 1])
-
-
-# ---------------------------------------------------------------------------
-class PygfxBaseOverlay:
-    is_canvas = False
-
-    def __init__(
-        self, *, overlay: Any, viewer: Any, canvas: Any, font_info: Any = None, layer: Any = None
-    ) -> None:
-        self.overlay = overlay
-        self.viewer = viewer
-        self.canvas = canvas
-        self.layer = layer
-        self.view = None
-        self._font_info = font_info
-        self._default_font_size = 9
-        self.node = gfx.Group(name=type(overlay).__name__)
-        self._connections: list[tuple[Any, Any]] = []
-        self._on(overlay.events.visible, self._on_visible_change)
-        self._on(overlay.events.opacity, self._on_opacity_change)
-        if layer is not None:
-            self._on(layer.events.visible, self._on_visible_change)
-
-    def _on(self, signal: Any, callback: Any, **kwargs: Any) -> None:
-        """Connect and remember, so close() can disconnect exactly these."""
-        signal.connect(callback, **kwargs)
-        self._connections.append((signal, callback))
-
-    # parenting / lifecycle
-    def set_parent(self, parent: gfx.WorldObject) -> None:
-        if self.node.parent is parent:
-            return
-        if self.node.parent is not None:
-            self.node.parent.remove(self.node)
-        parent.add(self.node)
-        self.reset()
-
-    def close(self) -> None:
-        for signal, callback in self._connections:
-            try:
-                signal.disconnect(callback)
-            except Exception:  # noqa: BLE001
-                pass
-        self._connections.clear()
-        if self.node.parent is not None:
-            self.node.parent.remove(self.node)
-        self.canvas.update()
-
-    # state
-    def _should_be_visible(self) -> bool:
-        vis = bool(self.overlay.visible)
-        if self.layer is not None:
-            vis = vis and bool(self.layer.visible)
-        return vis
-
-    def _on_visible_change(self, event: Any = None) -> None:
-        self.node.visible = self._should_be_visible()
-        self.canvas.update()
-
-    def _on_opacity_change(self, event: Any = None) -> None:
-        for obj in iter_world_objects(self.node):
-            obj.material.opacity = float(self.overlay.opacity)
-        self.canvas.update()
-
-    def _get_bgcolor(self) -> Any:
-        return self.viewer.canvas.background_color
-
-    def _get_fgcolor(self) -> Any:
-        bg = self._get_bgcolor()
-        return _readable_color(_contrasting_color(bg), bg)
-
-    def _on_font_size_change(self) -> None:
-        pass
-
-    def set_default_font_size(self, font_size: float) -> None:
-        self._default_font_size = font_size
-        self._on_font_size_change()
-
-    def update_size(self) -> None:
-        pass
-
-    def reset(self) -> None:
-        self._on_visible_change()
-        self._on_opacity_change()
-        self._on_font_size_change()
-
-
-class PygfxCanvasOverlay(PygfxBaseOverlay):
-    is_canvas = True
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.x_size = 0.0
-        self.y_size = 0.0
-        self._on(self.overlay.events.position, self._on_position_change)
-    def set_canvas_position(self, x: float, y: float) -> None:
-        self.node.local.position = (x, y, 0)
-
-    def _on_position_change(self, event: Any = None) -> None:
-        self.canvas._defer_canvas_overlay_position_update()
-
-
-class NullOverlay(PygfxBaseOverlay):
-    """Placeholder for overlays without a pygfx implementation yet."""
-
-    _warned: set[str] = set()
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        name = type(self.overlay).__name__
-        if name not in self._warned:
-            self._warned.add(name)
-            logger.warning('napari-pygfx: %s is not implemented yet; it will not be drawn.', name)
-        if isinstance(self.overlay, O.CanvasOverlay):
-            self.is_canvas = True
-            self.x_size = self.y_size = 0.0
-
-    def set_canvas_position(self, x: float, y: float) -> None:
-        pass
+from napari_pygfx.overlays._colorbar import PygfxColorBarOverlay
+from napari_pygfx.overlays._coordinate_grid import PygfxCoordinateGridOverlay
+from napari_pygfx.overlays._labels import PygfxLabelsBrushStrokeOverlay, PygfxLabelsPolygonOverlay
+from napari_pygfx.utils import gfx_color
 
 
 # ---------------------------------------------------------------------------
 # Text overlays
 # ---------------------------------------------------------------------------
 class _TextOverlayBase(PygfxCanvasOverlay):
+    _bold = False
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.box = gfx.Mesh(
@@ -229,7 +59,7 @@ class _TextOverlayBase(PygfxCanvasOverlay):
             _overlay_material(gfx.MeshBasicMaterial(color=(0, 0, 0, 0.5))),
         )
         self.box.visible = False
-        self.textbox = _TextBox()
+        self.textbox = _TextBox(bold=self._bold)
         self.node.add(self.box, self.textbox.node)
         for name in ('color', 'box', 'box_color', 'font_size'):
             if hasattr(self.overlay.events, name):
@@ -288,24 +118,26 @@ class _TextOverlayBase(PygfxCanvasOverlay):
 class PygfxTextOverlay(_TextOverlayBase):
     def _connect_events(self) -> None:
         self._on(self.overlay.events.text, self._on_text_change)
+
+
 class PygfxLayerNameOverlay(_TextOverlayBase):
+    _bold = True  # like the layer names in the layer list
+
     def _connect_events(self) -> None:
         self._on(self.layer.events.name, self._on_text_change)
-        if hasattr(self.layer.events, 'colormap'):
+        if isinstance(self.layer, IntensityVisualizationMixin):
             self._on(self.layer.events.colormap, self._on_style_change)
+
     def _text(self) -> str:
         return self.layer.name
 
     def _color(self) -> Any:
-        if getattr(self.overlay, 'color', None) is None and hasattr(self.layer, 'colormap'):
-            try:
-                from napari.utils.color import _representative_color
-
-                color = _representative_color(self.layer.colormap, 1.0)
-                if np.ptp(color[:3]) > 0.01:
-                    return _readable_color(color, self._get_bgcolor())
-            except Exception:  # noqa: BLE001
-                pass
+        # the colormap's brightest color (e.g. green for a green channel),
+        # unless it is gray: the contrasting color reads better
+        if self.overlay.color is None and isinstance(self.layer, IntensityVisualizationMixin):
+            color = _representative_color(self.layer.colormap, 1.0)
+            if np.ptp(color[:3]) > 0.01:
+                return _readable_color(color, self._get_bgcolor())
         return super()._color()
 
 
@@ -672,72 +504,85 @@ class PygfxBoundingBoxOverlay(PygfxBaseOverlay):
         self.canvas.update()
 
 
-class PygfxLabelsPolygonOverlay(PygfxBaseOverlay):
-    """Polygon being drawn in the Labels polygon tool (2D)."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.line = _line('white', 2)
-        self.node.add(self.line)
-        self._on(self.overlay.events.points, self._on_points_change)
-        self._on(self.overlay.events.enabled, self._on_points_change)
-        self._on(self.layer.events.selected_label, self._on_color_change)
-        self._on(self.layer.events.colormap, self._on_color_change)
-        self.reset()
-
-    def _on_color_change(self, event: Any = None) -> None:
-        color = self.layer.colormap.map(np.array([self.layer.selected_label]))[0]
-        self.line.material.color = tuple(gfx_color(color))
-        self.canvas.update()
-
-    def _on_points_change(self, event: Any = None) -> None:
-        pts = np.asarray(self.overlay.points, float)
-        if len(pts) and self.overlay.enabled:
-            dims = list(self.layer._slice_input.displayed)[-2:]
-            xy = pts[:, dims][:, ::-1] if pts.shape[1] > 2 else pts[:, ::-1]
-            _set_line(self.line, np.vstack([xy, xy[:1]]))
-            self.line.visible = True
-        else:
-            self.line.visible = False
-        self.canvas.update()
-
-    def reset(self) -> None:
-        super().reset()
-        self._on_color_change()
-        self._on_points_change()
-
-
 class PygfxCrosshairOverlay(PygfxBaseOverlay):
-    """Crosshair through the current dims point (scene overlay)."""
+    """Crosshair through the cursor position, with a gap in the middle.
+
+    vispy does this in a shader (lines to the edges of the screen, gap cut
+    out in screen pixels); here each line is two segments, long enough to
+    leave the view, split around a gap converted to world units.
+    """
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.lines = _line('red', 1, segments=True)
-        self.node.add(self.lines)
-        self._on(self.viewer.dims.events.point, self._on_change)
-        self._on(self.viewer.dims.events.ndisplay, self._on_change)
-        if hasattr(self.overlay.events, 'color'):
-            self._on(self.overlay.events.color, self._on_change)
+        self.lines = [_line('white', 2, segments=True) for _ in range(3)]  # x, y, z
+        self.node.add(*self.lines)
+        self._position = np.zeros(3)
+        ev = self.overlay.events
+        for signal in (ev.color, ev.gap, ev.width, self.viewer.dims.events.order,
+                       self.viewer.dims.events.ndisplay, self.viewer.dims.events.ndim,
+                       self.viewer.cursor.events.position):
+            self._on(signal, self._on_change)
+        cam = self.viewer.scene.camera.events
+        for signal in (cam.zoom, cam.angles, cam.perspective, self.viewer.canvas.events.size):
+            self._on(signal, self._on_geometry_change)
         self.reset()
+
+    def _colors(self) -> list[Any]:
+        """One color per line, in xyz order."""
+        color = self.overlay.color
+        if color is None:
+            # like the axes overlay: counted from the last axis, cycling
+            displayed = self.viewer.dims.displayed
+            ndim = self.viewer.dims.ndim
+            n = len(AXES_COLORS)
+            colors = [AXES_COLORS[(ndim - 1 - axis) % n] for axis in displayed]
+            if len(colors) == 2:
+                colors.insert(0, AXES_COLORS[2])
+        elif isinstance(color, tuple):
+            colors = list(color)
+        else:
+            colors = [color] * 3
+        return colors[::-1]
 
     def _on_change(self, event: Any = None) -> None:
-        dims = self.viewer.dims
-        displayed = list(dims.displayed)
+        position = np.asarray(self.viewer.cursor.position, dtype=float)
+        if position.size == self.viewer.dims.ndim:
+            # the cursor only updates on mouse move, so it can lag the dims
+            displayed = list(self.viewer.dims.displayed[::-1])
+            self._position = np.zeros(3)
+            self._position[: len(displayed)] = position[displayed]
+        for line, color in zip(self.lines, self._colors(), strict=True):
+            line.material.color = tuple(_rgba(color))
+            line.material.thickness = float(self.overlay.width)
+        self._on_geometry_change()
+
+    def _on_geometry_change(self, event: Any = None) -> None:
+        from napari_pygfx.camera import camera_frame_xyz
+
+        ndisplay = self.viewer.dims.ndisplay
+        zoom = max(float(self.viewer.scene.camera.zoom), 1e-12)
+        h, w = self.viewer.canvas.size
+        frame = camera_frame_xyz(self.viewer.scene.camera, ndisplay)
         extent = self.viewer.layers.extent.world
-        point = np.asarray(dims.point)[displayed][::-1]
-        lo = np.asarray(extent[0])[displayed][::-1]
-        hi = np.asarray(extent[1])[displayed][::-1]
-        segs = []
-        for axis in range(len(point)):
-            a, b = point.copy(), point.copy()
-            a[axis], b[axis] = lo[axis], hi[axis]
-            segs += [a, b]
-        segs = np.array(segs, float)
-        if segs.shape[1] == 2:
-            segs = np.column_stack([segs, np.zeros(len(segs))])
-        _set_line(self.lines, segs)
-        color = getattr(self.overlay, 'color', 'red')
-        self.lines.material.color = tuple(_rgba(color))
+        displayed = list(self.viewer.dims.displayed)
+        span = np.abs(np.asarray(extent[1])[displayed] - np.asarray(extent[0])[displayed])
+        span = span[np.isfinite(span)]
+        # far enough to leave the view at any zoom/pan/angle
+        reach = 4 * (max(w, h) / zoom + (float(np.linalg.norm(span)) if span.size else 0.0))
+        half_gap_px = float(self.overlay.gap) / 2
+        for axis, line in enumerate(self.lines):
+            if axis == 2 and ndisplay == 2:  # a 2D camera can't show the z line
+                line.visible = False
+                continue
+            line.visible = True
+            direction = np.eye(3)[axis]
+            # on-screen length of one world unit along this axis
+            projected = float(np.hypot(direction @ frame['right'], direction @ frame['up'])) * zoom
+            gap = half_gap_px / projected if projected > 1e-9 else reach
+            p = self._position
+            segs = [p - direction * reach, p - direction * min(gap, reach),
+                    p + direction * min(gap, reach), p + direction * reach]
+            _set_line(line, np.array(segs))
         self.canvas.update()
 
     def reset(self) -> None:
@@ -755,12 +600,17 @@ _REGISTRY: dict[type, type[PygfxBaseOverlay]] = {
     O.TransformBoxOverlay: PygfxTransformBoxOverlay,
     O.BoundingBoxOverlay: PygfxBoundingBoxOverlay,
     O.LabelsPolygonOverlay: PygfxLabelsPolygonOverlay,
+    O.SceneAxesOverlay: PygfxSceneAxesOverlay,
+    O.CanvasAxesOverlay: PygfxCanvasAxesOverlay,
+    O.ColorBarOverlay: PygfxColorBarOverlay,
+    O.CoordinateGridOverlay: PygfxCoordinateGridOverlay,
 }
 for _name, _cls in [
     ('LayerNameOverlay', PygfxLayerNameOverlay),
     ('CurrentSliceOverlay', PygfxCurrentSliceOverlay),
     ('DimsDisplayedOverlay', PygfxDimsDisplayedOverlay),
     ('CrosshairOverlay', PygfxCrosshairOverlay),
+    ('LabelsBrushStrokeOverlay', PygfxLabelsBrushStrokeOverlay),
 ]:
     if hasattr(O, _name):
         _REGISTRY[getattr(O, _name)] = _cls
