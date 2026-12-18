@@ -5,7 +5,7 @@ but never writes to it: it takes its size from ``viewer.canvas.size``,
 leaves slicing and multiscale levels to the main canvas, and ignores the
 mouse. Key presses go to the viewer's key bindings, as in the main canvas.
 
-It lives in its own fixed-size tool window, not a dock: docked, a fixed
+It lives in its own fixed-size window, not a dock: docked, a fixed
 width that tracks the main canvas would feed back into the main canvas's
 width.
 """
@@ -30,7 +30,9 @@ def add_pygfx_view(viewer: napari.Viewer) -> PygfxCanvas:
     qt_window = viewer.window._qt_window
     qt_viewer = viewer.window._qt_viewer
 
-    container = QWidget(qt_window, Qt.WindowType.Tool)
+    # a normal window (a Tool window hides when the app is inactive on macOS);
+    # parented, so it closes with the viewer
+    container = QWidget(qt_window, Qt.WindowType.Window)
     container.setWindowTitle(f'{qt_window.windowTitle()} (pygfx)')
     container.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     layout = QVBoxLayout(container)

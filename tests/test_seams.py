@@ -90,3 +90,17 @@ def test_side_by_side_view_disconnects_on_close(vispy_viewer, qtbot):
     assert view not in callbacks
     viewer.add_points(np.zeros((1, 2)))  # no error from the closed view
     assert layer in viewer.window._qt_viewer.canvas.layer_to_visual
+
+
+@needs_gl
+def test_side_by_side_view_closes_with_viewer(qtbot):
+    import napari
+
+    from napari_pygfx import add_pygfx_view
+
+    viewer = napari.Viewer(show=True)
+    view = add_pygfx_view(viewer)
+    assert view.native.window().isWindow()
+    assert view.native.window() is not viewer.window._qt_window
+    with qtbot.waitSignal(view.native.destroyed):
+        viewer.close()
