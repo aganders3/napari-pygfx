@@ -134,3 +134,24 @@ def test_overlay_input_handled_once_with_side_by_side_view(pygfx_viewer, qtbot):
         assert all(ov.canvas is _canvas(v) for ov in owners)
     finally:
         view.native.parentWidget().close()
+
+
+def test_canvas_overlay_boxes_default_to_translucent_background(pygfx_viewer):
+    # box is on by default; with no box_color, vispy uses the canvas
+    # background at 80% alpha (visible over data, not over the background)
+    v = pygfx_viewer
+    layer = v.add_image(np.ones((4, 4)))
+    layer.name_overlay.visible = True
+    v.scale_bar.visible = True
+    canvas = _canvas(v)
+    bg = np.array(v.canvas.background_color, float)
+    bg[-1] *= 0.8
+    for overlay, ov in (
+        (layer.name_overlay, canvas._layer_overlay_to_visual[layer][layer.name_overlay]),
+        (v.scale_bar, canvas._viewer_overlay_to_visual[v.scale_bar][0]),
+    ):
+        assert overlay.box and overlay.box_color is None
+        assert ov.box.visible
+        np.testing.assert_allclose(ov.box.material.color, gfx_color(bg), atol=1e-3)
+        overlay.box = False
+        assert not ov.box.visible

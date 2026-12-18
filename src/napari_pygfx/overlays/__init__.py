@@ -51,16 +51,13 @@ from napari_pygfx.utils import gfx_color
 # ---------------------------------------------------------------------------
 class _TextOverlayBase(PygfxCanvasOverlay):
     _bold = False
+    _base_box = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.box = gfx.Mesh(
-            gfx.plane_geometry(1, 1),
-            _overlay_material(gfx.MeshBasicMaterial(color=(0, 0, 0, 0.5))),
-        )
-        self.box.visible = False
         self.textbox = _TextBox(bold=self._bold)
-        self.node.add(self.box, self.textbox.node)
+        self.node.add(self.textbox.node)
+        # box/box_color also change the text color (readable on the box)
         for name in ('color', 'box', 'box_color', 'font_size'):
             if hasattr(self.overlay.events, name):
                 self._on(getattr(self.overlay.events, name), self._on_style_change)
@@ -86,21 +83,12 @@ class _TextOverlayBase(PygfxCanvasOverlay):
     def _on_style_change(self, event: Any = None) -> None:
         size = getattr(self.overlay, 'font_size', None) or self._default_font_size
         self.textbox.set(color=self._color(), font_size_pt=size)
-        pad = 4.0
-        show_box = bool(getattr(self.overlay, 'box', False))
-        self.box.visible = show_box
-        if show_box:
-            self.box.material.color = tuple(_rgba(getattr(self.overlay, 'box_color', (0, 0, 0, 0.6))))
-        self.textbox.node.local.position = (pad if show_box else 0, pad if show_box else 0, 0)
         self.update_size()
         self._on_position_change()
 
     def update_size(self) -> None:
-        w, h = self.textbox.size()
-        pad = 8.0 if getattr(self.overlay, 'box', False) else 0.0
-        self.x_size, self.y_size = w + pad, h + pad
-        self.box.local.scale = (max(self.x_size, 1), max(self.y_size, 1), 1)
-        self.box.local.position = (self.x_size / 2, self.y_size / 2, 0.5)
+        # the box adds the tiling padding around this, as in vispy
+        self.x_size, self.y_size = self.textbox.size()
 
     def _on_font_size_change(self) -> None:
         self._on_style_change()
@@ -162,16 +150,17 @@ class PygfxDimsDisplayedOverlay(_TextOverlayBase):
 class PygfxScaleBarOverlay(PygfxCanvasOverlay):
     """Scale bar; length logic identical to VispyScaleBarOverlay."""
 
+    _base_box = True
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._canvas_length = 150.0
         self._tick = 11.0
         self._thickness = 3
         self._unit = pint.Quantity('1 pixel')
-        self.box = gfx.Mesh(gfx.plane_geometry(1, 1), _overlay_material(gfx.MeshBasicMaterial(color=(0, 0, 0, 0.6))))
         self.bar = _line(width=3, segments=True)
         self.textbox = _TextBox()
-        self.node.add(self.box, self.bar, self.textbox.node)
+        self.node.add(self.bar, self.textbox.node)
         ev = self.overlay.events
         for name in ('color', 'colored', 'box', 'box_color', 'font_size', 'ticks', 'visible'):
             self._on(getattr(ev, name), self._on_rendering_change)
@@ -236,10 +225,10 @@ class PygfxScaleBarOverlay(PygfxCanvasOverlay):
         self.textbox.set(color=color, font_size_pt=font_pt)
         tw, th = self.textbox.size()
         L, tick = self._canvas_length, (self._tick if self.overlay.ticks else 0)
-        pad = 4.0
-        width = max(L, tw) + 2 * pad
+        # label above the bar, as in vispy; the shared box adds the padding
+        width = max(L, tw)
         x0 = (width - L) / 2
-        y_bar = pad + max(tick / 2, self._thickness / 2)
+        y_bar = th + 2 + max(tick / 2, self._thickness / 2)
         segs = [[x0, y_bar], [x0 + L, y_bar]]
         if tick:
             segs += [[x0, y_bar - tick / 2], [x0, y_bar + tick / 2],
@@ -247,16 +236,14 @@ class PygfxScaleBarOverlay(PygfxCanvasOverlay):
         _set_line(self.bar, np.array(segs))
         self.bar.material.thickness = float(self._thickness)
         self.bar.material.color = tuple(_rgba(color))
-        self.textbox.node.local.position = ((width - tw) / 2, y_bar + max(tick / 2, self._thickness) + 2, 0)
-        height = y_bar + max(tick / 2, self._thickness) + 2 + th + pad
-        self.box.visible = bool(self.overlay.box)
-        self.box.material.color = tuple(_rgba(self.overlay.box_color))
-        self.box.local.scale = (width, height, 1)
-        self.box.local.position = (width / 2, height / 2, 0.5)
+        self.textbox.node.local.position = ((width - tw) / 2, 0, 0)
+        height = y_bar + max(tick / 2, self._thickness / 2)
         changed = (width, height) != (self.x_size, self.y_size)
         self.x_size, self.y_size = width, height
         if changed:
             self._on_position_change()
+        else:
+            self._on_box_change()
         self.canvas.update()
 
     def _on_visible_change(self, event: Any = None) -> None:
