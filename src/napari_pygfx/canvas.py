@@ -956,8 +956,11 @@ class _View:
         self.layers_root = gfx.Group(name='layers')
         self.overlay_root = gfx.Group(name='scene-overlays')
         # Headlight for shaded surfaces (vispy's ShadingFilter equivalent).
-        self.ambient = gfx.AmbientLight(intensity=0.3)
-        self.headlight = gfx.DirectionalLight(intensity=2.0)
+        # Match vispy's ShadingFilter (napari's defaults): base * (0.25 +
+        # 0.7 * N.L). pygfx divides diffuse light by pi (three.js
+        # convention), so the intensities are scaled by pi.
+        self.ambient = gfx.AmbientLight(intensity=0.25 * np.pi)
+        self.headlight = gfx.DirectionalLight(intensity=0.7 * np.pi)
         scene.add(self.layers_root, self.overlay_root, self.ambient, self.headlight)
         self.layer_count = 0
 

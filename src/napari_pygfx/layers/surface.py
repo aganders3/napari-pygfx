@@ -24,6 +24,12 @@ def _vertex_normals(v: np.ndarray, f: np.ndarray) -> np.ndarray:
     return vn / np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
 
 
+
+# No specular highlight. vispy's ShadingFilter adds 0.25 * (N.H)**100, but
+# with napari's light direction it never shows up in napari (checked at
+# several camera angles), so for parity pygfx draws none either.
+_SPECULAR = gfx.Color(0, 0, 0)
+
 class PygfxSurfaceLayer(PygfxBaseLayer):
     """Colours are computed per vertex on the CPU (colormap, contrast
     limits, gamma), then interpolated; vispy interpolates *values* and maps
@@ -119,7 +125,11 @@ class PygfxSurfaceLayer(PygfxBaseLayer):
         if shading == 'none':
             mat = gfx.MeshBasicMaterial(side='both')
         else:
-            mat = gfx.MeshPhongMaterial(side='both', flat_shading=shading == 'flat', specular='#222')
+            mat = gfx.MeshPhongMaterial(
+                side='both',
+                flat_shading=shading == 'flat',
+                specular=_SPECULAR,
+            )
         mat.color_mode = old.color_mode
         mat.map = old.map
         self.mesh.material = mat
