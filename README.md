@@ -4,6 +4,22 @@ An experimental [pygfx](https://github.com/pygfx/pygfx) (WebGPU) rendering
 backend for napari, packaged separately so it can be proven out before
 merging into napari.
 
+With a napari that has the `experimental.rendering_backend` setting (the
+seam branches below), choose `pygfx` in Preferences > Experimental, or:
+
+```
+NAPARI_EXPERIMENTAL_RENDERING_BACKEND=pygfx napari
+```
+
+To compare with vispy, show a view-only pygfx canvas beside a viewer:
+
+```python
+import napari_pygfx
+napari_pygfx.add_pygfx_view(viewer)
+```
+
+With an older napari, patch it in:
+
 ```python
 import napari, napari_pygfx
 napari_pygfx.install()          # every viewer created afterwards uses pygfx
@@ -14,15 +30,20 @@ napari_pygfx.uninstall()        # back to vispy for new viewers
 Try it without cloning anything (needs [uv](https://docs.astral.sh/uv/)):
 
 ```
-uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/main/run_everything.py
-uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/main/run_everything.py --vispy   # compare
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py                 # pygfx
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py --vispy         # vispy
+uv run https://raw.githubusercontent.com/aganders3/napari-pygfx/use-napari-seams/run_everything.py --side-by-side  # both
 ```
 
 This runs napari's `examples/everything.py` (all layer types, 4D, multiscale)
-against napari's main branch.
+against napari from the `rendering-backend-setting` branch of
+aganders3/napari, the stack of backend seams below.
 
-Nothing in napari is modified. `install()` swaps two references in
-`napari._qt.qt_viewer`; see "Seams" below.
+The side-by-side view follows the viewer model but never writes to it: it
+matches the main canvas's size, leaves slicing and multiscale levels to the
+main canvas, and ignores the mouse (keys still reach napari's key bindings).
+It's a separate fixed-size window, not a dock: docked, a width that tracks
+the main canvas would feed back into the main canvas's width.
 
 ## Design
 
@@ -140,14 +161,25 @@ uploaded as float16. This is the same normalisation vispy does on the CPU.
 
 ## Seams to clean up when merging into napari
 
-* `QtViewer.__init__(canvas_class=VispyCanvas)` default and
-  `qt_viewer.create_vispy_layer` should become a backend setting.
-  `_install.py` patches exactly these two.
-* `canvas._scene_canvas._backend._keyEvent(...)` in `QtViewer` and
-  `_QtMainWindow` should become `canvas.on_key_press(qevent)`. It's emulated
-  here by `_SceneCanvasShim`.
-* `canvas.camera._3D_camera.depth_value` in `QtViewer` is a vispy far-plane
-  workaround, accepted and ignored here.
+In progress as a stack on aganders3/napari (base first):
+
+1. `canvas-camera-depth`: move the 3D camera depth update
+   (`canvas.camera._3D_camera.depth_value`) from `QtViewer` into
+   `VispyCanvas`.
+2. `canvas-key-dispatch`: `canvas.dispatch_key_press/release(qevent)` in place
+   of `canvas._scene_canvas._backend._keyEvent(...)`.
+3. `canvas-layer-factory`: `QtViewer` calls `canvas.add_visual_for_layer(layer)`
+   in place of the module-level `create_vispy_layer` and never handles the
+   visual itself.
+4. `rendering-backend-setting`: `experimental.rendering_backend`
+   (`vispy`/`pygfx`) picks the canvas class; `pygfx` imports
+   `napari_pygfx.PygfxCanvas`.
+
+With all four, `install()` isn't needed. It (and `_SceneCanvasShim`) stay for
+napari versions without them.
+
+Still to do:
+
 * Backend-agnostic code that lives under `napari/_vispy` and pulls in
   vispy: `generate_vector_meshes`, `utils/cursor.py`, the scale-bar length
   logic, and `Tracks._pad_display_data`'s "xyz for vispy" reordering.
@@ -157,8 +189,11 @@ uploaded as float16. This is the same normalisation vispy does on the CPU.
 ## Tests
 
 ```
-pytest tests        # 41 tests: camera math, event contract, every layer
+pytest tests        # camera math, event contract, every layer
                     # type and volume mode, exact label colours, selection,
                     # partial label painting, mouse pan editing the model,
-                    # volume depth order vs napari's picking
+                    # volume depth order vs napari's picking, backend setting
+QT_QPA_PLATFORM=cocoa pytest tests/test_seams.py   # side-by-side view: needs
+                    # vispy's OpenGL, which Qt's offscreen platform lacks
+                    # (xcb under Xvfb on Linux)
 ```

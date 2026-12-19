@@ -134,8 +134,19 @@ class PygfxCanvas:
         *args: Any,
         parent: Any = None,
         size: tuple[int, int] = (600, 800),
+        follower: bool = False,
         **kwargs: Any,
     ) -> None:
+        """``follower=True`` makes a second, view-only canvas on a viewer that
+        already has a main canvas (see :func:`napari_pygfx.add_pygfx_view`):
+        it builds its own layer visuals, matches ``viewer.canvas.size``
+        without writing it, leaves slicing and multiscale levels to the
+        main canvas, and ignores the mouse.
+        """
+        from napari_pygfx._install import _relax_device_features
+
+        _relax_device_features()  # before the renderer creates the device
+        self._follower = follower
         self._pause_scene_graph = False
         self._closing = False
         self._last_draw_error: Exception | None = None
@@ -149,7 +160,7 @@ class PygfxCanvas:
         widget_cls = _make_widget_class()
         present = os.environ.get('NAPARI_PYGFX_PRESENT_METHOD')  # e.g. 'bitmap'
         widget_kwargs = {'update_mode': 'ondemand', 'present_method': present} if present else {'update_mode': 'ondemand'}
-        h, w = size
+        h, w = self.viewer.canvas.size if follower else size
         self._native = widget_cls(self._translator, parent, size=(w, h), **widget_kwargs)
         self._scene_canvas = _SceneCanvasShim(self._translator, self._native)
         self.renderer = gfx.WgpuRenderer(self._native)
@@ -179,11 +190,12 @@ class PygfxCanvas:
         ev = self._translator.events
         ev.key_press.connect(self._key_map_handler.on_key_press)
         ev.key_release.connect(self._key_map_handler.on_key_release)
-        ev.mouse_double_click.connect(self._on_mouse_double_click)
-        ev.mouse_move.connect(self._on_mouse_move)
-        ev.mouse_press.connect(self._on_mouse_press)
-        ev.mouse_release.connect(self._on_mouse_release)
-        ev.mouse_wheel.connect(self._on_mouse_wheel)
+        if not follower:
+            ev.mouse_double_click.connect(self._on_mouse_double_click)
+            ev.mouse_move.connect(self._on_mouse_move)
+            ev.mouse_press.connect(self._on_mouse_press)
+            ev.mouse_release.connect(self._on_mouse_release)
+            ev.mouse_wheel.connect(self._on_mouse_wheel)
         self._native.resized.connect(self._on_widget_resize)
 
         cam = self.viewer.scene.camera
@@ -215,6 +227,14 @@ class PygfxCanvas:
         )
         self.viewer.canvas.events.size.connect(self._on_model_size_change)
         get_settings().appearance.events.font_size.connect(self._update_font_sizes)
+
+        if follower:
+            # QtViewer builds the main canvas's visuals; a follower builds its own.
+            self._native.setFixedSize(w, h)
+            self.viewer.layers.events.inserted.connect(self._on_layer_inserted)
+            for layer in self.viewer.layers:
+                self.add_visual_for_layer(layer)
+        self._native.destroyed.connect(self._disconnect_events)
 
         self._on_bgcolor_change()
         self._update_viewer_overlays()
@@ -284,6 +304,22 @@ class PygfxCanvas:
 
     def font_info(self) -> Any:
         return self._font_info
+
+    def add_visual_for_layer(self, layer: Layer) -> PygfxBaseLayer:
+        """Build the pygfx visual for a napari layer and add it (napari's canvas API)."""
+        from napari_pygfx.layers import create_pygfx_layer
+
+        pygfx_layer = create_pygfx_layer(layer, font_info=self._font_info)
+        self.add_layer_visual_mapping(layer, pygfx_layer)
+        return pygfx_layer
+
+    def dispatch_key_press(self, event: Any) -> None:
+        """Forward a Qt key press from a surrounding widget (napari's canvas API)."""
+        self._translator._keyEvent(self._translator.events.key_press, event)
+
+    def dispatch_key_release(self, event: Any) -> None:
+        """Forward a Qt key release from a surrounding widget (napari's canvas API)."""
+        self._translator._keyEvent(self._translator.events.key_release, event)
 
     # ---------------------------------------------------------------- drawing
     @property
@@ -381,7 +417,8 @@ class PygfxCanvas:
             self._update_world_units()
             self._needs_world_units_update = False
         self.viewer.dims._play_ready = True
-        if self.viewer._slicing_deferred:
+        if self._follower or self.viewer._slicing_deferred:
+            # a follower renders what the main canvas asked to be loaded
             return
         corners = self._viewbox_corners_in_world
         for layer in self.viewer.layers:
@@ -414,13 +451,17 @@ class PygfxCanvas:
 
     # ------------------------------------------------------------- resizing
     def _on_widget_resize(self) -> None:
-        with self.viewer.canvas.events.size.blocker(self._on_widget_resize):
-            self.viewer.canvas.size = self.size
+        if not self._follower:
+            with self.viewer.canvas.events.size.blocker(self._on_widget_resize):
+                self.viewer.canvas.size = self.size
         self._needs_overlay_position_update = True
         self.update()
 
     def _on_model_size_change(self) -> None:
-        if tuple(self.viewer.canvas.size) != tuple(self.size):
+        if self._follower:
+            h, w = (int(s) for s in self.viewer.canvas.size)
+            self._native.setFixedSize(w, h)
+        elif tuple(self.viewer.canvas.size) != tuple(self.size):
             self.size = self.viewer.canvas.size
 
     def _on_ndisplay_change(self) -> None:
@@ -577,6 +618,10 @@ class PygfxCanvas:
         self._update_font_sizes()
         self._update_scenegraph()
 
+    def _on_layer_inserted(self, event: Any) -> None:
+        layer = event.value
+        self.add_visual_for_layer(layer)
+
     def _on_view_direction_change(self, event: Any = None) -> None:
         if self.viewer.dims.ndisplay == 2:
             view, up = np.array((0, 0, -1)), np.array((0, -1, 0))
@@ -603,20 +648,26 @@ class PygfxCanvas:
                     ov._on_unit_change()
 
     def _remove_layer(self, event: Any) -> None:
-        layer = event.value
-        disconnect_events(layer.events, self)
-        disconnect_events(layer.events, self._overlay_callbacks[layer])
-        disconnect_events(layer._overlays.events, self._overlay_callbacks[layer])
-        layer.events.units.disconnect(self._deferred_world_units_update)
-        del self._overlay_callbacks[layer]
-        pygfx_layer = self.layer_to_visual.pop(layer)
-        disconnect_events(self.viewer.scene.camera.events, pygfx_layer)
-        pygfx_layer.close()
-        self._update_layer_overlays(layer)
-        del self._layer_overlay_to_visual[layer]
+        self._disconnect_layer(event.value)
         self._deferred_world_units_update()
         if not self._pause_scene_graph:
             self._update_scenegraph()
+
+    def _disconnect_layer(self, layer: Any) -> None:
+        callback = self._overlay_callbacks.pop(layer)
+        disconnect_events(layer.events, self)
+        disconnect_events(layer.events, callback)
+        disconnect_events(layer._overlays.events, callback)
+        for overlay in layer._overlays.values():
+            overlay.events.visible.disconnect(callback)
+        layer.events.units.disconnect(self._deferred_world_units_update)
+        pygfx_layer = self.layer_to_visual.pop(layer)
+        disconnect_events(self.viewer.scene.camera.events, pygfx_layer)
+        pygfx_layer.close()
+        for overlay, ov in self._layer_overlay_to_visual.pop(layer, {}).items():
+            if isinstance(overlay, CanvasOverlay):
+                self._disconnect_canvas_overlay_events(overlay)
+            ov.close()
 
     def _pause_scene_graph_update(self, event: Any = None) -> None:
         self._pause_scene_graph = True
@@ -869,9 +920,33 @@ class PygfxCanvas:
                 ov.set_default_font_size(font_size)
 
     def _disconnect_events(self) -> None:
-        disconnect_events(self.viewer.scene.camera.events, self)
-        disconnect_events(self.viewer.dims.events, self)
-        disconnect_events(self.viewer.layers.events, self)
+        """Drop every model connection; runs when the widget is destroyed."""
+        viewer = self.viewer
+        self._closing = True
+        for layer in list(self.layer_to_visual):
+            self._disconnect_layer(layer)
+        for overlay, visuals in self._viewer_overlay_to_visual.items():
+            overlay.events.visible.disconnect(self._update_viewer_overlays)
+            if isinstance(overlay, CanvasOverlay):
+                self._disconnect_canvas_overlay_events(overlay)
+            for ov in visuals:
+                ov.close()
+        self._viewer_overlay_to_visual.clear()
+        for group in (
+            viewer.events,
+            viewer.scene.camera.events,
+            viewer.dims.events,
+            viewer.layers.events,
+            viewer.cursor.events,
+            viewer.canvas.events,
+            viewer.canvas.grid.events,
+            viewer.scene.overlays.events,
+            viewer.canvas.overlays.events,
+            get_settings().appearance.events,
+        ):
+            disconnect_events(group, self)
+        viewer.canvas.overlay_tiling.events.disconnect(self._defer_canvas_overlay_position_update)
+        viewer.canvas.overlays._zoom_box.events.zoom_area.disconnect(self._on_boxzoom)
 
 
 class _View:
@@ -883,8 +958,11 @@ class _View:
         self.layers_root = gfx.Group(name='layers')
         self.overlay_root = gfx.Group(name='scene-overlays')
         # Headlight for shaded surfaces (vispy's ShadingFilter equivalent).
-        self.ambient = gfx.AmbientLight(intensity=0.3)
-        self.headlight = gfx.DirectionalLight(intensity=2.0)
+        # Match vispy's ShadingFilter (napari's defaults): base * (0.25 +
+        # 0.7 * N.L). pygfx divides diffuse light by pi (three.js
+        # convention), so the intensities are scaled by pi.
+        self.ambient = gfx.AmbientLight(intensity=0.25 * np.pi)
+        self.headlight = gfx.DirectionalLight(intensity=0.7 * np.pi)
         scene.add(self.layers_root, self.overlay_root, self.ambient, self.headlight)
         self.layer_count = 0
 

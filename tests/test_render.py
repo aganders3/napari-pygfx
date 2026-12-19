@@ -128,3 +128,24 @@ def test_volume_depth_order_matches_napari_picking(pygfx_viewer, angles):
     # shading scales brightness, so compare hue direction, not absolute values
     cos = lambda a, b: a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)
     assert cos(got, expected) > cos(got, other)
+
+
+@pytest.mark.parametrize('shading', ['flat', 'smooth'])
+def test_surface_shading_matches_vispy_levels(pygfx_viewer, shading):
+    """A white sphere shades like vispy's ShadingFilter with napari's
+    defaults: 0.25 ambient plus up to 0.7 diffuse, and no visible highlight."""
+    u, w = np.meshgrid(np.linspace(0, np.pi, 80), np.linspace(0, 2 * np.pi, 160), indexing='ij')
+    verts = np.stack([np.cos(u), np.sin(u) * np.cos(w), np.sin(u) * np.sin(w)], -1).reshape(-1, 3) * 50
+    idx = np.arange(verts.shape[0]).reshape(u.shape)
+    a, b, c, d = idx[:-1, :-1], idx[1:, :-1], idx[1:, 1:], idx[:-1, 1:]
+    faces = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
+    v = pygfx_viewer
+    v.add_surface((verts, faces, np.ones(len(verts))), colormap='gray', contrast_limits=(0, 1), shading=shading)
+    v.dims.ndisplay = 3
+    v.camera.angles = (0, 0, 90)
+    v.fit_to_view()
+
+    lum = _shot(v)[..., :3].astype(float).mean(-1)
+    lit = lum[lum > 3]
+    assert np.percentile(lit, 2) == pytest.approx(0.25 * 255, abs=4)  # ambient
+    assert lit.max() == pytest.approx(0.95 * 255, abs=4)  # ambient + full diffuse
