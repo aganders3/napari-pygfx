@@ -171,8 +171,9 @@ In progress as a stack on aganders3/napari (base first):
    `VispyCanvas`.
 2. `canvas-key-dispatch`: `canvas.dispatch_key_press/release(qevent)` in place
    of `canvas._scene_canvas._backend._keyEvent(...)`.
-3. `canvas-layer-factory`: `QtViewer` asks `canvas.create_layer_visual(layer)`
-   in place of the module-level `create_vispy_layer`.
+3. `canvas-layer-factory`: `QtViewer` calls `canvas.add_visual_for_layer(layer)`
+   in place of the module-level `create_vispy_layer` and never handles the
+   visual itself.
 4. `rendering-backend-setting`: `experimental.rendering_backend`
    (`vispy`/`pygfx`) picks the canvas class; `pygfx` imports
    `napari_pygfx.PygfxCanvas`.

@@ -233,7 +233,7 @@ class PygfxCanvas:
             self._native.setFixedSize(w, h)
             self.viewer.layers.events.inserted.connect(self._on_layer_inserted)
             for layer in self.viewer.layers:
-                self.add_layer_visual_mapping(layer, self.create_layer_visual(layer))
+                self.add_visual_for_layer(layer)
         self._native.destroyed.connect(self._disconnect_events)
 
         self._on_bgcolor_change()
@@ -305,11 +305,13 @@ class PygfxCanvas:
     def font_info(self) -> Any:
         return self._font_info
 
-    def create_layer_visual(self, layer: Layer) -> PygfxBaseLayer:
-        """Build the pygfx visual for a napari layer (napari's canvas API)."""
+    def add_visual_for_layer(self, layer: Layer) -> PygfxBaseLayer:
+        """Build the pygfx visual for a napari layer and add it (napari's canvas API)."""
         from napari_pygfx.layers import create_pygfx_layer
 
-        return create_pygfx_layer(layer, font_info=self._font_info)
+        pygfx_layer = create_pygfx_layer(layer, font_info=self._font_info)
+        self.add_layer_visual_mapping(layer, pygfx_layer)
+        return pygfx_layer
 
     def dispatch_key_press(self, event: Any) -> None:
         """Forward a Qt key press from a surrounding widget (napari's canvas API)."""
@@ -621,7 +623,7 @@ class PygfxCanvas:
 
     def _on_layer_inserted(self, event: Any) -> None:
         layer = event.value
-        self.add_layer_visual_mapping(layer, self.create_layer_visual(layer))
+        self.add_visual_for_layer(layer)
 
     def _on_view_direction_change(self, event: Any = None) -> None:
         if self.viewer.dims.ndisplay == 2:
