@@ -1,5 +1,8 @@
 """Swap napari's vispy backend for this one, without modifying napari.
 
+Only needed for napari versions without the ``experimental.rendering_backend``
+setting; with it, choose ``pygfx`` there.
+
 napari's Qt code has three hard references to the vispy backend:
 
 1. ``QtViewer.__init__(canvas_class=VispyCanvas)`` -- a default argument;
@@ -44,6 +47,7 @@ def install() -> None:
     _installed = True
 
 
+@functools.cache
 def _relax_device_features() -> None:
     """Don't let pygfx *require* float32 texture filtering.
 
@@ -51,7 +55,7 @@ def _relax_device_features() -> None:
     rasterisers, VMs, remote desktops, some browsers) fail to start at all.
     The backend has a float16 fallback for that case (see
     ``layers.scalar_field.TextureNormalization``), so ask only for what the
-    adapter offers. Must run before pygfx creates its device.
+    adapter offers. Must run before pygfx creates its device; runs once.
     """
     try:
         import pygfx as gfx
